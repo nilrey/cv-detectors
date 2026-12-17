@@ -1,3 +1,10 @@
+"""Составной (каскадный) детектор: сегментатор ROI + внутренний детектор.
+
+Сначала сегментатор находит области интереса (ROI) на полном кадре,
+затем внутренний детектор применяется к каждому вырезанному ROI.
+Координаты детекций внутреннего детектора пересчитываются в систему
+координат исходного кадра.
+"""
 from __future__ import annotations
 
 import numpy as np
@@ -6,6 +13,19 @@ from src.domain.models import Detection, DetectorOutput
 
 
 class CascadeDetector:
+    """Каскадный детектор из сегментатора и внутреннего детектора.
+
+    Attributes:
+        name: Идентификатор детектора (``"cascade"``).
+        segmenter: Детектор-сегментатор, возвращающий ROI (например, детектор
+            людей/объектов, задающих области поиска).
+        inner: Внутренний детектор, применяемый к каждому ROI.
+        roi_padding: Отступ (в пикселях), добавляемый к каждому ROI.
+        min_roi_area: Минимальная площадь ROI (в пикселях²); ROI меньшей
+            площади отбрасываются.
+        class_map: Карта классов внутреннего детектора (``getattr(inner, "class_map", {})``).
+    """
+
     name = "cascade"
 
     def __init__(
@@ -15,6 +35,16 @@ class CascadeDetector:
         roi_padding: int = 8,
         min_roi_area: int = 64,
     ):
+        """Инициализирует каскадный детектор.
+
+        Args:
+            segmenter: Сегментатор ROI (должен поддерживать ``load``,
+                ``warmup``, ``detect``).
+            inner: Внутренний детектор (должен поддерживать ``load``,
+                ``warmup``, ``detect``).
+            roi_padding: Отступ от границ ROI в пикселях.
+            min_roi_area: Минимальная площадь ROI в пикселях².
+        """
         self.segmenter = segmenter
         self.inner = inner
         self.roi_padding = roi_padding
@@ -22,14 +52,35 @@ class CascadeDetector:
         self.class_map = getattr(inner, "class_map", {})
 
     async def load(self) -> None:
+        """Загружает веса сегментатора и внутреннего детектора."""
         await self.segmenter.load()
         await self.inner.load()
 
     async def warmup(self) -> None:
+        """Выполняет прогрев сегментатора и внутреннего детектора."""
         await self.segmenter.warmup()
         await self.inner.warmup()
 
     async def detect(self, frame: np.ndarray, frame_idx: int) -> DetectorOutput:
+        """Выполняет каскадную детекцию на кадре.
+
+        Этапы:
+            1. Запускает сегментатор на полном кадре.
+            2. Для каждой детекции сегментатора вычисляет площадь; отбрасывает
+               ROI меньше ``min_roi_area``.
+            3. Расширяет ROI на ``roi_padding`` с обрезкой по границам кадра.
+            4. Для каждого ROI вырезает кроп и запускает внутренний детектор.
+            5. Пересчитывает координаты детекций внутреннего детектора в
+               систему координат исходного кадра.
+
+        Args:
+            frame: Кадр в формате BGR (``numpy.ndarray``).
+            frame_idx: Индекс кадра (передаётся во вложенные детекторы).
+
+        Returns:
+            :class:`DetectorOutput` с детекциями в координатах исходного кадра
+            и ``aux={"rois": [...]}`` со списком использованных ROI.
+        """
         seg_out = await self.segmenter.detect(frame, frame_idx)
         rois: list[tuple[float, float, float, float]] = []
         h, w = frame.shape[:2]

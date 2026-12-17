@@ -1,3 +1,5 @@
+"""Детектор YOLO (ultralytics) с поддержкой карты классов, прогрева и
+отладочного сравнения чистого и состязательного кадров."""
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +13,21 @@ from src.domain.models import Detection, DetectorOutput
 
 
 class YoloDetector:
+    """Детектор YOLO на основе ``ultralytics.YOLO``.
+
+    Инференс выполняется в отдельном потоке через ``asyncio.to_thread``.
+    Поддерживает переопределение ``imgsz``, фильтр целевых классов и
+    преобразование входного формата (BGR/RGB, float/uint8).
+
+    Attributes:
+        name: Идентификатор детектора (``"yolo"``).
+        class_map: Карта ``COCO ID -> имя класса`` (по умолчанию).
+        weights: Путь/имя весов YOLO.
+        device: Устройство (``"auto"``, ``"cpu"``, ``"cuda:0"`` и т.п.).
+        conf: Порог confidence.
+        iou: Порог IoU для NMS внутри ultralytics.
+    """
+
     name = "yolo"
     class_map = COCO_ID_TO_NAME
 
@@ -25,6 +42,27 @@ class YoloDetector:
         input_color: str = "bgr",          # "bgr" | "rgb" — что подаёт вызывающий код
         target_classes: set[int] | None = None,  # фильтр классов на инференсе (ускорение)
     ):
+        """Инициализирует детектор.
+
+        Args:
+            weights: Путь/имя весов YOLO.
+            device: Устройство (``"auto"``, ``"cpu"``, ``"cuda:0"`` и т.п.).
+            conf: Порог confidence.
+            iou: Порог IoU для NMS.
+            class_map: Необязательная карта ``{COCO ID: целевое имя класса}``.
+                Если задана, детекции классов, отсутствующих в карте,
+                отбрасываются, а их имена добавляются в ``_excluded``.
+                Для класса ``"car"`` принудительно выставляется ``class_id=2``.
+            imgsz: Размер входного изображения. Если ``None``, берётся из
+                весов (``model.overrides["imgsz"]``), иначе 640.
+            input_color: Ожидаемый формат входного кадра: ``"bgr"`` или ``"rgb"``.
+                Если ``"rgb"``, кадр конвертируется в BGR перед инференсом.
+            target_classes: Необязательное множество ID классов для фильтрации
+                на инференсе (передаётся в ``predict(classes=...)``).
+
+        Raises:
+            ValueError: Если ``input_color`` не ``"bgr"`` и не ``"rgb"``.
+        """
         self.weights = weights
         self.device = device
         self.conf = conf
@@ -44,6 +82,11 @@ class YoloDetector:
     # Lifecycle
     # ──────────────────────────────────────────────────────────────────
     async def load(self) -> None:
+        """Загружает модель YOLO, переносит на устройство и фиксирует ``imgsz``.
+
+        Приоритет определения ``imgsz``: явный аргумент конструктора →
+        ``model.overrides["imgsz"]`` → 640.
+        """
         from ultralytics import YOLO
 
         self._model = await asyncio.to_thread(YOLO, self.weights)
@@ -57,6 +100,10 @@ class YoloDetector:
             self._imgsz = int(self._model.overrides.get("imgsz", 640))
 
     async def warmup(self) -> None:
+        """Выполняет прогрев модели на пустом (чёрном) кадре размера ``imgsz``.
+
+        Если модель не загружена, метод ничего не делает.
+        """
         if self._model is None:
             return
         dummy = np.zeros((self._imgsz, self._imgsz, 3), dtype=np.uint8)
@@ -74,10 +121,20 @@ class YoloDetector:
     # Helpers
     # ──────────────────────────────────────────────────────────────────
     def _prepare_frame(self, frame: np.ndarray) -> np.ndarray:
-        """
-        Гарантирует BGR uint8 HWC — формат, который ultralytics ожидает
-        для numpy-входа. Если вызывающий код подаёт RGB — конвертируем.
-        Если float [0,1] — масштабируем и приводим к uint8.
+        """Приводит кадр к формату, ожидаемому ultralytics (BGR uint8 HWC).
+
+        - Если ``dtype`` не ``uint8``: для float-массивов предполагается
+          диапазон ``[0, 1]``, выполняется масштабирование в ``[0, 255]``;
+          для остальных — приведение к ``uint8``.
+        - Если ``input_color == "rgb"`` и кадр 3-канальный, выполняется
+          конвертация RGB -> BGR.
+        - Возвращает C-непрерывный массив (``np.ascontiguousarray``).
+
+        Args:
+            frame: Входной кадр.
+
+        Returns:
+            Подготовленный кадр BGR uint8.
         """
         if frame.dtype != np.uint8:
             frame = np.clip(frame, 0.0, 1.0) if frame.dtype.kind == "f" else frame
@@ -93,6 +150,18 @@ class YoloDetector:
     # Inference
     # ──────────────────────────────────────────────────────────────────
     async def detect(self, frame: np.ndarray, frame_idx: int) -> DetectorOutput:
+        """Выполняет инференс на кадре.
+
+        Args:
+            frame: Кадр (BGR или RGB — в зависимости от ``input_color``).
+            frame_idx: Индекс кадра (не используется, передан для совместимости).
+
+        Returns:
+            :class:`DetectorOutput` с детекциями.
+
+        Raises:
+            RuntimeError: Если :meth:`load` не был вызван.
+        """
         if self._model is None:
             raise RuntimeError("YoloDetector.load() must be awaited before detect()")
 
@@ -158,10 +227,24 @@ class YoloDetector:
         adv: np.ndarray,
         label: str = "",
     ) -> dict:
-        """
-        Прогоняет один и тот же кадр (clean и adv) и возвращает
-        словарь с числом детекций и средними confidence.
-        Полезно для проверки, что δ сохранилось после кодека/ресайза.
+        """Сравнивает детекции на чистом и состязательном кадрах.
+
+        Полезно для проверки, что состязательное возмущение сохранилось
+        после кодека/ресайза.
+
+        Args:
+            clean: Чистый кадр.
+            adv: Состязательный (модифицированный) кадр.
+            label: Произвольная метка для результата.
+
+        Returns:
+            Словарь со статистикой:
+                - ``label`` — переданная метка;
+                - ``clean_boxes`` / ``adv_boxes`` — число детекций;
+                - ``suppressed`` — разница ``clean_boxes - adv_boxes``;
+                - ``clean_mean_conf`` / ``adv_mean_conf`` — средние confidence;
+                - ``conf_drop_pct`` — процент падения среднего confidence
+                  (0.0, если у чистого кадра нет детекций).
         """
         clean_out = await self.detect(clean, frame_idx=-1)
         adv_out = await self.detect(adv, frame_idx=-1)

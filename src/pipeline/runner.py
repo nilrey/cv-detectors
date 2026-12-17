@@ -1,3 +1,9 @@
+"""Асинхронный раннер пайплайна обработки видео.
+
+Оркестрирует полный цикл: создание выходных директорий, сборку детектора
+и трекера, инициализацию логгеров, покадровую обработку видео и
+формирование итогового :class:`BatchResult`.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -15,14 +21,32 @@ from src.logging.clearml import ClearMLLogger
 from src.logging.local import LocalLogger
 from src.pipeline.drawing import draw_frame
 
+#: Интервал (в кадрах) для вывода прогресса обработки в лог.
 LOG_FRAME = 50
 
 
 def _log(msg: str) -> None:
+    """Выводит сообщение в консоль.
+
+    Args:
+        msg: Текст сообщения.
+    """
     print(msg)
 
 
 def _apply_runtime(detector, tracker, params: RuntimeParams) -> None:
+    """Применяет рантайм-переопределения порогов и устройства к детектору.
+
+    Устанавливает атрибуты ``conf``, ``iou``, ``threshold`` и ``device``,
+    если они заданы в ``params`` и присутствуют у объекта ``detector``.
+    Трекер в текущей реализации не изменяется.
+
+    Args:
+        detector: Экземпляр детектора.
+        tracker: Экземпляр трекера (не используется, оставлен для
+            расширяемости).
+        params: Рантайм-параметры запуска.
+    """
     if params.conf is not None and hasattr(detector, "conf"):
         detector.conf = params.conf
     if params.iou is not None and hasattr(detector, "iou"):
@@ -34,6 +58,22 @@ def _apply_runtime(detector, tracker, params: RuntimeParams) -> None:
 
 
 def _make_run_dirs(config: AppConfig) -> tuple[Path, Path, Path]:
+    """Создаёт выходные директории для запуска.
+
+    Если в конфигурации задан ``output.base_dir``, создаётся поддиректория
+    с временной меткой ``YYYYMMDD_HHMMSS``, внутри которой создаются
+    ``video``, ``json`` и ``logs`` (все — с ``parents=True``).
+
+    Если ``output.base_dir`` равен ``None``, возвращаются пути из
+    ``output.video_dir``, ``output.json_dir`` и ``outputs/logs`` без создания
+    директорий (ответственность за их создание лежит на писателях).
+
+    Args:
+        config: Корневая конфигурация приложения.
+
+    Returns:
+        Кортеж из трёх путей: ``(video_dir, json_dir, log_dir)``.
+    """
     if config.output.base_dir:
         run_dir = Path(config.output.base_dir) / datetime.now().strftime("%Y%m%d_%H%M%S")
         video_dir = run_dir / "video"
@@ -55,6 +95,35 @@ async def _process_video(
     video_dir: Path,
     json_dir: Path,
 ) -> VideoResult:
+    """Обрабатывает один видеофайл покадрово.
+
+    Открывает видео через :class:`VideoReader`, для каждого кадра вызывает
+    детектор и трекер, накапливает :class:`FrameResult`, уведомляет логгеры
+    и писателей, при необходимости рисует и записывает кадр в выходное видео.
+
+    Гарантированно (через ``finally``) завершает логгеры и писателей,
+    финализирует видео и JSON, закрывает ридер.
+
+    Args:
+        source: Путь к исходному видеофайлу.
+        params: Рантайм-параметры запуска.
+        config: Корневая конфигурация приложения.
+        detector: Инициализированный детектор с методами ``detect``/``load``/``warmup``.
+        tracker: Инициализированный трекер с методами ``reset``/``update``.
+        loggers: Список логгеров, поддерживающих хуки ``on_video_start``,
+            ``on_frame``, ``on_video_end``.
+        video_dir: Директория для выходного видео.
+        json_dir: Директория для выходных JSON/JSONL.
+
+    Returns:
+        :class:`VideoResult` с метаданными видео, списком кадров и
+        итоговой сводкой в поле ``summary``.
+
+    Raises:
+        Exception: Любые исключения, возникшие при чтении, детекции,
+            трекинге или записи, пробрасываются вызывающему коду после
+            выполнения блока ``finally``.
+    """
     reader = VideoReader(source)
     meta = reader.open()
     ts = datetime.now(timezone.utc).isoformat()
@@ -133,6 +202,31 @@ async def _process_video(
 
 
 async def run(params: RuntimeParams, config: AppConfig) -> BatchResult:
+    """Запускает пакетную обработку видео согласно параметрам и конфигурации.
+
+    Этапы:
+        1. Создание выходных директорий (:func:`_make_run_dirs`).
+        2. Сборка детектора и трекера через ``build_detector``/``build_tracker``.
+        3. Применение рантайм-переопределений (:func:`_apply_runtime`).
+        4. Загрузка детектора и попытка прогрева (ошибка прогрева не фатальна).
+        5. Инициализация локального логгера и, при необходимости, ClearML
+           (ошибка инициализации ClearML не фатальна — логируется).
+        6. Обработка каждого источника из ``params.source`` через
+           :func:`_process_video`; ошибки по отдельным видео не прерывают
+           обработку остальных и накапливаются в ``BatchResult.errors``.
+        7. Завершение логгеров, финализация, вывод сводки.
+        8. Если у детектора есть атрибут ``_excluded`` с непустым множеством,
+           сохраняет его в ``logs/excluded_classes.json``.
+
+    Args:
+        params: Рантайм-параметры запуска.
+        config: Корневая конфигурация приложения.
+
+    Returns:
+        :class:`BatchResult` с результатами по каждому видео, счётчиками
+        ``success_count``/``failed_count``, списком ``errors`` и сводкой
+        ``summary``.
+    """
     _log("-" * 40)
     _log(f"run: {params.run_id} experiment={params.experiment_name}")
     _log(f"detector={config.detector.name} tracker={config.tracker.name}")
@@ -215,6 +309,6 @@ async def run(params: RuntimeParams, config: AppConfig) -> BatchResult:
     if excluded:
         path = log_dir / "excluded_classes.json"
         with path.open("w", encoding="utf-8") as f:
-            json.dump(sorted(excluded), f, ensure_ascii=False, indent=2)    
+            json.dump(sorted(excluded), f, ensure_ascii=False, indent=2)
 
     return batch

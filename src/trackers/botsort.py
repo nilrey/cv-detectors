@@ -1,3 +1,4 @@
+"""Трекер BoT-SORT (на основе ``boxmot``) с опциональным ReID-энкодером."""
 from __future__ import annotations
 
 import asyncio
@@ -8,14 +9,50 @@ from src.domain.models import Detection, Track
 
 
 class BotSortTracker:
+    """Трекер BoT-SORT.
+
+    Реализация-обёртка над ``boxmot.create_tracker(spec="botsort", ...)``.
+    Ленивая инициализация: трекер создаётся при первом вызове
+    :meth:`update`. Поддерживает опциональный ReID-энкодер (параметр
+    ``with_reid``), веса которого загружаются с диска.
+
+    Attributes:
+        name: Идентификатор трекера (``"botsort"``).
+        params: Словарь параметров, переданных в конструктор.
+    """
+
     name = "botsort"
 
     def __init__(self, **params):
+        """Инициализирует трекер.
+
+        Args:
+            **params: Параметры BoT-SORT. Распознаваемые ключи алгоритма:
+                ``track_high_thresh``, ``track_low_thresh``, ``new_track_thresh``,
+                ``max_lost_frames``, ``match_thresh``, ``proximity_thresh``,
+                ``appearance_thresh``, ``frame_rate``. Дополнительно:
+                ``with_reid`` (bool, по умолчанию ``False``) и
+                ``reid_weights`` (путь к весам ReID, по умолчанию
+                ``weights/trackers/osnet_x0_25_msmt17.pt``).
+        """
         self.params = params
         self._impl = None
         self._known: dict[int, Track] = {}
 
     def _build(self):
+        """Создаёт реализацию трекера ``boxmot`` (синхронно).
+
+        Если ``with_reid`` равно ``False``, создаётся трекер без ReID.
+        Иначе загружается ReID-энкодер ``osnet-x0-25-msmt17`` с весами из
+        ``reid_weights`` (файл должен существовать).
+
+        Returns:
+            Экземпляр трекера ``boxmot``.
+
+        Raises:
+            FileNotFoundError: Если ``with_reid=True`` и файл весов ReID
+                не найден.
+        """
         from boxmot import create_tracker, BotSortConfig
         from boxmot.reid import create_reid_encoder
         from pathlib import Path
@@ -51,16 +88,30 @@ class BotSortTracker:
         )
 
     async def _ensure(self) -> None:
+        """Лениво инициализирует реализацию трекера при первом обращении."""
         if self._impl is None:
             self._impl = await asyncio.to_thread(self._build)
 
     def reset(self) -> None:
+        """Сбрасывает состояние трекера (очищает реализацию и известные треки)."""
         self._impl = None
         self._known = {}
 
     async def update(
         self, detections: list[Detection], frame: np.ndarray, frame_idx: int
     ) -> list[Track]:
+        """Обновляет трекер на кадре.
+
+        Args:
+            detections: Список детекций на кадре.
+            frame: Кадр (передаётся в ``boxmot`` для ReID/визуальных признаков).
+            frame_idx: Индекс кадра (не используется, передан для совместимости).
+
+        Returns:
+            Список :class:`Track` по активным трекам. ``class_name`` берётся
+            из текущих детекций по ``class_id``, а при отсутствии — из
+            последнего известного трека с тем же ``track_id``.
+        """
         await self._ensure()
         if detections:
             arr = np.array(
