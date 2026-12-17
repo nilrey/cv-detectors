@@ -1,3 +1,15 @@
+"""Справочники соответствия идентификаторов и имён классов COCO.
+
+Содержит два взаимно обратных словаря:
+
+* :data:`COCO_ID_TO_NAME` — ``{COCO ID: имя класса}``;
+* :data:`COCO_NAME_TO_ID` — ``{имя класса: COCO ID}``.
+
+Используются детекторами для преобразования числовых меток модели
+в человекочитаемые имена классов.
+"""
+
+#: Соответствие ``COCO ID -> имя класса`` (80 классов).
 COCO_ID_TO_NAME: dict[int, str] = {
     0: "person",
     1: "bicycle",
@@ -81,4 +93,6 @@ COCO_ID_TO_NAME: dict[int, str] = {
     79: "toothbrush",
 }
 
+#: Обратное соответствие ``имя класса -> COCO ID``, построенное из
+#: :data:`COCO_ID_TO_NAME`.
 COCO_NAME_TO_ID: dict[str, int] = {v: k for k, v in COCO_ID_TO_NAME.items()}
