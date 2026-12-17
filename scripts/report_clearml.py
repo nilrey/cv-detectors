@@ -6,11 +6,12 @@ from pathlib import Path
 
 from clearml import Task
 
-from src.eval.report import build_stats, render_bars
+from src.eval.report import build_stats, render_bars, build_track_metrics
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
+    p.add_argument("--ref", default="data/sync/reference/annotation_gostinny_dvor_001_completed.json")
     p.add_argument("--sync", default="data/sync/results/sync.jsonl")
     p.add_argument("--out", default="data/sync/results/report")
     p.add_argument("--project", default="Синхронизированная разметка")
@@ -27,13 +28,21 @@ def main() -> None:
 
     plots = render_bars(stats, out_dir)
 
+    tm = build_track_metrics(args.ref, args.sync)
+    tm_path = out_dir / "track_metrics.json"
+    with tm_path.open("w", encoding="utf-8") as f:
+        json.dump(tm, f, ensure_ascii=False, indent=2)
+
     task = Task.init(project_name=args.project, task_name=args.task)
     task.upload_artifact("sync", args.sync)
     task.upload_artifact("stats", str(stats_path))
+    task.upload_artifact("track_metrics", str(tm_path))
     for pth in plots:
         task.upload_artifact(Path(pth).stem, pth)
 
     log = task.get_logger()
+
+    # ---- базовые метрики (tp/fp/fn) ----
     t = stats["totals"]
     log.report_scalar("metrics", "tp", t["tp"], 0)
     log.report_scalar("metrics", "fp", t["fp"], 0)
@@ -59,7 +68,7 @@ def main() -> None:
         yaxis="count",
     )
     log.report_histogram(
-        title="Ссылка на объекты по классу",
+        title="Эталонные объекты по классу",
         series="count",
         values=list(stats["ref_objs_by_cls"].values()),
         xlabels=list(stats["ref_objs_by_cls"].keys()),
@@ -75,7 +84,7 @@ def main() -> None:
         yaxis="count",
     )
     log.report_histogram(
-        title="Ссылочные уникальные треки по классам",
+        title="Эталонные уникальные треки по классам",
         series="count",
         values=list(stats["ref_tracks_by_cls"].values()),
         xlabels=list(stats["ref_tracks_by_cls"].keys()),
@@ -114,6 +123,47 @@ def main() -> None:
     log.report_single_value("precision", t["precision"])
     log.report_single_value("recall", t["recall"])
     log.report_single_value("f1", t["f1"])
+
+    # ---- track_metrics ----
+    log.report_scalar("Метрики треков", "F", tm["F"], 0)
+    log.report_scalar("Метрики треков", "N", tm["N"], 0)
+    log.report_scalar("Метрики треков", "T", tm["T"], 0)
+    log.report_scalar("Метрики треков", "Err", tm["Err"], 0)
+    log.report_scalar("Метрики треков", "LCS", tm["mean_LCS"], 0)
+    log.report_scalar("Метрики треков", "LES", tm["mean_LES"], 0)
+    log.report_scalar("Метрики треков", "Et", tm["count_Et"], 0)
+
+    log.report_single_value("F", tm["F"])
+    log.report_single_value("N", tm["N"])
+    log.report_single_value("T", tm["T"])
+    log.report_single_value("Err", tm["Err"])
+    log.report_single_value("LCS", tm["mean_LCS"])
+    log.report_single_value("LES", tm["mean_LES"])
+    log.report_single_value("Et", tm["count_Et"])
+
+    for t_id, v in tm["LCS"].items():
+        log.report_scalar("LCS", t_id, v, 0)
+    for t_id, v in tm["LES"].items():
+        log.report_scalar("LES", t_id, v, 0)
+    for t_id, v in tm["Et"].items():
+        log.report_scalar("Et", t_id, v, 0)
+
+    log.report_histogram(
+        title="Распределение LCS",
+        series="count",
+        values=list(tm["LCS"].values()),
+        xlabels=list(tm["LCS"].keys()),
+        xaxis="ref_track_id",
+        yaxis="frames",
+    )
+    log.report_histogram(
+        title="Распределение LES",
+        series="count",
+        values=list(tm["LES"].values()),
+        xlabels=list(tm["LES"].keys()),
+        xaxis="ref_track_id",
+        yaxis="frames",
+    )
 
     task.close()
     print("report done:", out_dir)

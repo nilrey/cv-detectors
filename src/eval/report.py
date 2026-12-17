@@ -9,6 +9,85 @@ from src.eval.metrics import IOU_BINS
 CONF_BINS = [(0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
 CONF_LABELS = ["0.5-0.6", "0.6-0.7", "0.7-0.8", "0.8-0.9", "0.9-1.0"]
 
+from src.eval.loaders import load_ref
+
+
+def _read_sync_rows(path):
+    return _read_sync(path)
+
+
+def build_track_metrics(ref_path, sync_path) -> dict:
+    # F, N и LCS из reference
+    _, refs = load_ref(ref_path)
+    lcs_by_t: dict[int, int] = {}
+    for r in refs:
+        lcs_by_t[r.track_id] = lcs_by_t.get(r.track_id, 0) + 1
+    N = len(lcs_by_t)
+
+    with open(ref_path, "r", encoding="utf-8") as f:
+        ref_json = json.load(f)
+    F = len(ref_json.get("images", []))
+
+    # T и LES/Et из sync
+    rows = _read_sync(sync_path)
+    t_ids: set[int] = set()
+    has_tp: dict[int, bool] = {}
+    fn_frames_by_ref: dict[int, list[int]] = {}
+
+    for row in rows:
+        fidx = int(row["frame_idx"])
+        for o in row.get("objects", []):
+            tid = o.get("track_id")
+            if tid is not None:
+                t_ids.add(int(tid))
+            rtid = o.get("ref_track_id")
+            m = o.get("match")
+            if rtid is None:
+                continue
+            rtid = int(rtid)
+            if m == "tp":
+                has_tp[rtid] = True
+            elif m == "fn":
+                fn_frames_by_ref.setdefault(rtid, []).append(fidx)
+
+    T = len(t_ids)
+
+    les_by_t: dict[int, int] = {}
+    for t, frames in fn_frames_by_ref.items():
+        frames = sorted(frames)
+        best = 0
+        cur = 0
+        prev = None
+        for f in frames:
+            if prev is not None and f == prev + 1:
+                cur += 1
+            else:
+                cur = 1
+            best = max(best, cur)
+            prev = f
+        les_by_t[t] = best
+
+    et_by_t: dict[int, int] = {}
+    for t in lcs_by_t:
+        et_by_t[t] = 0 if has_tp.get(t, False) else 1
+
+    detected = sum(1 for t in lcs_by_t if has_tp.get(t, False))
+    err = (N - detected) / N if N else 0.0
+
+    return {
+        "F": F,
+        "N": N,
+        "T": T,
+        "Err": err,
+        "mean_LCS": (sum(lcs_by_t.values()) / N) if N else 0.0,
+        "mean_LES": (sum(les_by_t.values()) / len(les_by_t)) if les_by_t else 0.0,
+        "count_Et": sum(et_by_t.values()),
+        "LCS": {str(t): lcs_by_t.get(t, 0) for t in sorted(lcs_by_t)},
+        "LES": {str(t): les_by_t.get(t, 0) for t in sorted(lcs_by_t)},
+        "Et": {str(t): et_by_t.get(t, 0) for t in sorted(lcs_by_t)},
+    }
+
+
 
 def _read_sync(path: str | Path) -> list[dict]:
     rows = []

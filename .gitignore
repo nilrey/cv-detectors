@@ -15,7 +15,7 @@ runs/
 *.png
 
 # data / weights
-data/input/*
+data/*
 !data/input/.gitkeep
 data/output/*
 !data/output/.gitkeep

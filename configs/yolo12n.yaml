@@ -5,6 +5,11 @@ detector:
     device: auto
     conf: 0.25
     iou: 0.5
+    class_map:
+      0: person
+      2: car
+      5: car
+      7: car    
 
 tracker:
   name: botsort

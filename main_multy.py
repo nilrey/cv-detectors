@@ -10,7 +10,7 @@ from src.pipeline.runner import run
 
 CONFIGS = [
     # "configs/rtdetr_r18vd.yaml",
-    "configs/yolo12n.yaml",
+    "configs/yolo11n.yaml",
     # "configs/rtdetr_r34vd.yaml",
     # "configs/rtdetr_r50vd.yaml",
     # "configs/rtdetr_r50vd_coco_o365.yaml",
@@ -20,11 +20,12 @@ CONFIGS = [
     # "configs/rtdetr_r101vd_coco_o365.yaml",
     # "configs/detr-resnet-101-dc5.yaml",
     # "configs/detr-resnet-101.yaml",
+    # "configs/yolo12x.yaml",
 ]
 
 def _build_params(name: str) -> RuntimeParams:
     return RuntimeParams(
-        source=["data/input/spb-10-sec.mp4"],
+        source=["data/input/gostiny_dvor_001_attacked_640_lossles.mkv"],
         output_name=f"run_{name}",
         run_id=f"run_{name}",
         experiment_name="baseline",
