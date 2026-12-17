@@ -28,6 +28,14 @@
 - def main(json_path, video_path, output_path, ref_ids, trk_ids, matches) 
 - def _out_name(matches, trk_ids) 
 
+## player_old.py — 
+- def load_jsonl(path: str | Path) 
+- def _color(match: str) 
+- def _label(o: dict) 
+- def draw_objects(frame, objects, ref_ids, trk_ids, matches) 
+- def main(json_path, video_path, output_path, ref_ids, trk_ids, matches) 
+- def _out_name(matches, trk_ids) 
+
 ## report_reference_clearml.py — 
 - def _load_ref(path: str | Path) 
 - def _build_reference_metrics(ref: dict) 
@@ -36,6 +44,8 @@
 ## upload_sync_data.py — Cинхронизация разметки с эталоном и автоматическая заливка в ClearML
 - def _run(cmd: list[str]) 
 - def main() 
+
+## docs\conf.py — Конфигурация Sphinx для документации проекта cv-pipeline.
 
 ## scripts\__init__.py — 
 
