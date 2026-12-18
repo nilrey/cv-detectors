@@ -27,3 +27,9 @@ python main_multy.py
 привязка volumes
 просмотр результатов
 заливка в ClearML
+
+
+для создания хранилища локально с симлинком 
+команда из корня проекта
+New-Item -ItemType Junction -Path data\input  -Target Q:\datasets\input
+New-Item -ItemType Junction -Path data\output -Target Q:\datasets\output
